@@ -5,6 +5,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 import streamlit as st
+from bs4 import BeautifulSoup
 
 st.set_page_config(
     page_title="Veille Appels d'Offres",
@@ -12,7 +13,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
-
 
 st.markdown("""
 <style>
@@ -90,7 +90,7 @@ html, body, [class*="css"] {
     font-family: 'Syne', sans-serif;
     font-weight: 600;
     font-size: 1rem;
-    color: #0f172a;
+    color: #ffffff;
     flex: 1;
     line-height: 1.4;
 }
@@ -132,7 +132,7 @@ html, body, [class*="css"] {
     display: flex;
     gap: 1.5rem;
     font-size: 0.82rem;
-    color: #64748b;
+    color: ;
     flex-wrap: wrap;
 }
 .ao-meta-item {
@@ -219,18 +219,7 @@ html, body, [class*="css"] {
     background: transparent !important;
 }
 
-/* Séparateur source */
-.source-sep {
-    font-family: 'Syne', sans-serif;
-    font-size: 0.7rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.12em;
-    color: #94a3b8;
-    margin: 1.5rem 0 0.75rem;
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
+
 }
 .source-sep::after {
     content: '';
@@ -253,9 +242,7 @@ html, body, [class*="css"] {
 </style>
 """, unsafe_allow_html=True)
 
-# ──────────────────────────────────────────────
-# Constantes
-# ──────────────────────────────────────────────
+
 DB_PATH = Path(__file__).parent / "appels_offres.duckdb"
 
 SOURCE_LABELS = {
@@ -270,9 +257,7 @@ SOURCE_COLORS = {
     "boamp"           : "#f59e0b",
 }
 
-# ──────────────────────────────────────────────
-# Chargement des données
-# ──────────────────────────────────────────────
+
 @st.cache_data(ttl=60)
 def load_data() -> pd.DataFrame:
     """Charge tous les AOs de toutes les tables DuckDB."""
@@ -289,7 +274,9 @@ def load_data() -> pd.DataFrame:
     dfs = []
     for table in tables:
         try:
-            df = con.execute(f"SELECT * FROM {table}").df()
+            df = con.execute(
+                f"SELECT * FROM {table} WHERE date_limite >= CURRENT_DATE OR date_limite IS NULL"
+            ).df()
             dfs.append(df)
         except Exception:
             pass
@@ -301,19 +288,30 @@ def load_data() -> pd.DataFrame:
 
     df = pd.concat(dfs, ignore_index=True)
 
-    # Nettoyage des dates
+    if "liens" in df.columns:
+        import json
+        df["liens"] = df["liens"].apply(
+            lambda x: json.loads(x) if isinstance(x, str) and x.strip().startswith("[")
+                      else (x if isinstance(x, list) else [])
+        )
+
+
+    if "description" in df.columns:
+        df["description"] = df["description"].apply(
+            lambda x: BeautifulSoup(x, "lxml").get_text(" ", strip=True)
+                  if isinstance(x, str) and "<" in x else (x or "")
+    )
+
     for col in ["date_publication", "date_limite"]:
         if col in df.columns:
             df[col] = pd.to_datetime(df[col], errors="coerce").dt.date
 
-    # Tri : date_limite croissante (urgents d'abord), NaT à la fin
     df = df.sort_values("date_limite", ascending=True, na_position="last")
 
     return df
 
 
 def parse_liens(liens_raw) -> list[dict]:
-    """Parse le champ liens (JSON string ou liste)."""
     if not liens_raw:
         return []
     try:
@@ -325,7 +323,6 @@ def parse_liens(liens_raw) -> list[dict]:
 
 
 def jours_restants(date_limite) -> int | None:
-    """Calcule le nombre de jours avant la date limite."""
     if not date_limite or pd.isna(date_limite):
         return None
     try:
@@ -334,10 +331,6 @@ def jours_restants(date_limite) -> int | None:
     except Exception:
         return None
 
-
-# ──────────────────────────────────────────────
-# Composants UI
-# ──────────────────────────────────────────────
 
 def badge_source(source: str) -> str:
     label = SOURCE_LABELS.get(source, source)
@@ -354,15 +347,13 @@ def badge_sujet(sujet: str) -> str:
 def badge_date(jours: int | None) -> str:
     if jours is None:
         return '<span class="badge badge-normal">Date inconnue</span>'
-    if jours < 0:
-        return f'<span class="badge badge-normal">Clôturé</span>'
     if jours <= 7:
         return f'<span class="badge badge-urgent">⚠ {jours}j restants</span>'
-    return f'<span class="badge badge-normal">📅 {jours}j restants</span>'
+    return f'<span class="badge badge-normal"> {jours}j restants</span>'
 
 
 def render_ao_card(row: pd.Series, idx: int) -> None:
-    """Affiche une carte AO avec expander pour le détail."""
+    """Affiche une carte AO avec expander intégré."""
 
     liens        = parse_liens(row.get("liens"))
     jours        = jours_restants(row.get("date_limite"))
@@ -377,9 +368,9 @@ def render_ao_card(row: pd.Series, idx: int) -> None:
     date_pub_str = date_pub.strftime("%d/%m/%Y") if date_pub and not pd.isna(date_pub) else "—"
     date_lim_str = date_lim.strftime("%d/%m/%Y") if date_lim and not pd.isna(date_lim) else "—"
 
-    # ── Carte principale ──────────────────────────────────
-    card_html = f"""
-    <div class="ao-card">
+    with st.container(border=True):
+
+        st.markdown(f"""
         <div class="ao-card-header">
             <div class="ao-titre">{titre}</div>
             <div class="ao-badges">
@@ -389,75 +380,51 @@ def render_ao_card(row: pd.Series, idx: int) -> None:
             </div>
         </div>
         <div class="ao-meta">
-            <span class="ao-meta-item">📅 Publié le {date_pub_str}</span>
+            <span class="ao-meta-item"> Publié le {date_pub_str}</span>
             <span class="ao-meta-item">⏱ Limite : {date_lim_str}</span>
         </div>
-    """
+        """, unsafe_allow_html=True)
 
-    # Pièces jointes directement visibles dans la carte
-    if liens:
-        pj_html = ""
-        for pj in liens[:5]:  # max 5 affichés sans expander
-            pj_titre = pj.get("titre", "Document") or "Document"
-            pj_url   = pj.get("url", "#")
-            pj_type  = pj.get("type_taille", "")
-            icone    = "📄" if "pdf" in pj_type.lower() else "📎"
-            pj_html += f'<a class="pj-link" href="{pj_url}" target="_blank">{icone} {pj_titre[:40]}</a>'
+        with st.expander("Voir le détail", expanded=False):
+            col1, col2 = st.columns([2, 1])
 
-        card_html += f"""
-        <div class="pj-section">
-            <div class="pj-title">📎 Pièces jointes</div>
-            <div class="pj-links">{pj_html}</div>
-        </div>
-        """
+            with col1:
+                if description:
+                    st.markdown("**Description**")
+                    st.markdown(
+                        f'<div class="ao-description">{description}</div>',
+                        unsafe_allow_html=True
+                    )
+                if lien_fiche:
+                    st.markdown(f" **[Accéder à la fiche complète]({lien_fiche})**")
 
-    card_html += "</div>"
-    st.markdown(card_html, unsafe_allow_html=True)
+            with col2:
+                st.markdown("**Informations**")
+                st.markdown(f"- **Source :** {SOURCE_LABELS.get(source, source)}")
+                st.markdown(f"- **Catégorie :** {sujet or '—'}")
+                st.markdown(f"- **Publication :** {date_pub_str}")
+                st.markdown(f"- **Date limite :** {date_lim_str}")
+                if jours is not None and jours >= 0:
+                    st.progress(min(1.0, max(0.0, 1 - jours / 90)), text=f"{jours} jour(s) restant(s)")
 
-    # ── Expander pour le détail ───────────────────────────
-    with st.expander("Voir le détail", expanded=False):
-        col1, col2 = st.columns([2, 1])
+            if liens:
+                pj_html = '<div class="pj-section"><div class="pj-title">📎 Pièces jointes</div><div class="pj-links">'
+                for pj in liens:
+                    pj_url   = pj.get("url", "#")
+                    pj_titre = pj.get("titre") or "Document"
+                    pj_type  = pj.get("type_taille", "")
+                    label    = pj_titre + (f" [{pj_type}]" if pj_type else "")
+                    pj_html += f'<a class="pj-link" href="{pj_url}" target="_blank">📄 {label}</a>'
+                pj_html += "</div></div>"
+                st.markdown(pj_html, unsafe_allow_html=True)
 
-        with col1:
-            if description:
-                st.markdown("**Description**")
-                st.markdown(
-                    f'<div class="ao-description">{description}</div>',
-                    unsafe_allow_html=True
-                )
-
-            if lien_fiche:
-                st.markdown(f"🔗 **[Accéder à la fiche complète]({lien_fiche})**")
-
-        with col2:
-            st.markdown("**Informations**")
-            st.markdown(f"- **Source :** {SOURCE_LABELS.get(source, source)}")
-            st.markdown(f"- **Catégorie :** {sujet or '—'}")
-            st.markdown(f"- **Publication :** {date_pub_str}")
-            st.markdown(f"- **Date limite :** {date_lim_str}")
-            if jours is not None and jours >= 0:
-                st.progress(min(1.0, max(0.0, 1 - jours / 90)), text=f"{jours} jour(s) restant(s)")
-
-        # Toutes les pièces jointes dans le détail
-        if len(liens) > 5:
-            st.markdown("**Toutes les pièces jointes**")
-            for pj in liens:
-                pj_url   = pj.get("url", "#")
-                pj_titre = pj.get("titre", "Document") or "Document"
-                pj_type  = pj.get("type_taille", "")
-                st.markdown(f"- 📎 [{pj_titre}]({pj_url}) {pj_type}")
-
-
-# ──────────────────────────────────────────────
-# App principale
-# ──────────────────────────────────────────────
 
 def main():
     df = load_data()
 
-    # ── Sidebar ──────────────────────────────────────────
     with st.sidebar:
-        st.markdown("##Veille AOs")
+        st.markdown("##  Veille AOs")
+        st.markdown("")
 
         if df.empty:
             st.warning("Base vide. Lance les scrapers d'abord.")
@@ -465,9 +432,9 @@ def main():
             # Stats
             st.markdown(f"**{len(df)}** appels d'offres")
             st.markdown(f"**{df['source'].nunique()}** source(s)")
+            st.markdown("")
 
-            # ── Filtre par sujet ──────────────────────────
-            st.markdown("###Filtrer par sujet")
+            st.markdown("###  Filtrer par sujet")
 
             sujets_raw = df["sujet_ao"].dropna().unique().tolist()
             sujets     = sorted([s for s in sujets_raw if s.strip()])
@@ -483,9 +450,9 @@ def main():
             else:
                 sujets_selec = []
 
+            st.markdown("")
 
-            # ── Filtre source ──────────────────────────────
-            st.markdown("###Sources")
+            st.markdown("###  Sources")
             sources_dispo = sorted(df["source"].dropna().unique().tolist())
             sources_selec = []
             for src in sources_dispo:
@@ -494,22 +461,15 @@ def main():
                 if st.checkbox(f"{label} ({count})", value=True, key=f"src_{src}"):
                     sources_selec.append(src)
 
+            st.markdown("")
 
-            # ── Recherche texte ────────────────────────────
-            st.markdown("###Recherche")
+            st.markdown("###  Recherche")
             recherche = st.text_input(
                 "Mot-clé dans le titre",
                 placeholder="Ex: formation, conseil…",
                 label_visibility="collapsed",
             )
 
-    # ── Header principal ──────────────────────────────────
-    st.markdown("""
-    <div class="main-header">
-        <h1>📋 Veille Appels d'Offres</h1>
-        <p>Agrégation automatique des AOs — OPCO Atlas · e-Marchés Publics</p>
-    </div>
-    """, unsafe_allow_html=True)
 
     if df.empty:
         st.markdown("""
@@ -520,7 +480,6 @@ def main():
         """, unsafe_allow_html=True)
         return
 
-    # ── Application des filtres ───────────────────────────
     df_filtered = df.copy()
 
     if sources_selec:
@@ -533,7 +492,6 @@ def main():
         mask = df_filtered["titre"].str.contains(recherche, case=False, na=False)
         df_filtered = df_filtered[mask]
 
-    # ── Stats bar ──────────────────────────────────────────
     n_total   = len(df_filtered)
     n_urgents = len(df_filtered[df_filtered["date_limite"].apply(
         lambda d: jours_restants(d) is not None and 0 <= jours_restants(d) <= 7
@@ -557,7 +515,6 @@ def main():
         """, unsafe_allow_html=True)
         return
 
-    # ── Liste des AOs groupés par source ─────────────────
     for source in sorted(df_filtered["source"].unique()):
         label = SOURCE_LABELS.get(source, source)
         count = len(df_filtered[df_filtered["source"] == source])
@@ -571,8 +528,7 @@ def main():
         for idx, row in df_source.iterrows():
             render_ao_card(row, idx)
 
-    # ── Bouton refresh ─────────────────────────────────────
-    if st.button("Actualiser les données"):
+    if st.button(" Actualiser les données"):
         st.cache_data.clear()
         st.rerun()
 

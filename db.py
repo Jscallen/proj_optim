@@ -49,20 +49,42 @@ def make_id(url: str) -> str:
 def parse_date(value: str | None) -> str | None:
     """
     Tente de convertir une date texte française en format ISO (YYYY-MM-DD).
+    Gère les formats :
+      - "2 mars 2026"
+      - "05 Déc. 2025 12:00"                      (mois abrégé + heure)
+      - "20 octobre 2025 12:47 (heure de Paris)"  (suffixe à ignorer)
     Retourne None si la conversion échoue.
     """
     if not value:
         return None
 
+    # Mois complets ET abrégés (casse ignorée après .lower())
     MOIS = {
+        # Formes longues
         "janvier": "01", "février": "02", "mars": "03",
         "avril": "04", "mai": "05", "juin": "06",
         "juillet": "07", "août": "08", "septembre": "09",
         "octobre": "10", "novembre": "11", "décembre": "12",
+        # Formes abrégées avec et sans point
+        "janv": "01", "janv.": "01",
+        "févr": "02", "févr.": "02", "fév": "02", "fév.": "02",
+        "avr": "04", "avr.": "04",
+        "juil": "07", "juil.": "07",
+        "sept": "09", "sept.": "09", "sep": "09", "sep.": "09",
+        "oct": "10", "oct.": "10",
+        "nov": "11", "nov.": "11",
+        "déc": "12", "déc.": "12", "dec": "12", "dec.": "12",
     }
 
-    parts = value.strip().lower().split()
-    # Format attendu : "2 mars 2026"
+    import re as _re
+
+    # Retire le suffixe "(heure de...)" ou "(heure de Paris)"
+    clean = _re.sub(r"\s*\(heure.*", "", value, flags=_re.I).strip()
+    # Retire l'heure finale : "12:00", "12h00", "12 : 00"
+    clean = _re.sub(r"\s+\d{1,2}\s*[h:]\s*\d{2}\s*$", "", clean).strip()
+
+    parts = clean.lower().split()
+    # Format "jour mois année"
     if len(parts) == 3:
         day, month_str, year = parts
         month = MOIS.get(month_str)
@@ -72,10 +94,10 @@ def parse_date(value: str | None) -> str | None:
             except ValueError:
                 pass
 
-    # Tentative de parsing direct (format ISO ou partiel)
+    # Tentative de parsing direct (format ISO ou slash)
     for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S"):
         try:
-            return datetime.strptime(value.strip(), fmt).strftime("%Y-%m-%d")
+            return datetime.strptime(clean, fmt).strftime("%Y-%m-%d")
         except ValueError:
             continue
 
@@ -199,9 +221,15 @@ class Database:
     # Lecture
     # ──────────────────────────────────────────────
 
-    def fetch_all(self, table_name: str) -> list[dict]:
-        """Retourne tous les AOs d'une table sous forme de liste de dicts."""
-        rows = self.con.execute(f"SELECT * FROM {table_name} ORDER BY date_limite DESC").fetchall()
+    def fetch_all(self, table_name: str, active_only: bool = True) -> list[dict]:
+        """
+        Retourne les AOs d'une table sous forme de liste de dicts.
+        Par défaut (active_only=True), exclut les AOs dont la date limite est dépassée.
+        """
+        where = "WHERE date_limite >= CURRENT_DATE OR date_limite IS NULL" if active_only else ""
+        rows = self.con.execute(
+            f"SELECT * FROM {table_name} {where} ORDER BY date_limite ASC"
+        ).fetchall()
         cols = [desc[0] for desc in self.con.description]
         return [dict(zip(cols, row)) for row in rows]
 

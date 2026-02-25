@@ -17,6 +17,8 @@ from scrapers.emarchespublics import EmarchespublicsScraper
 from scrapers.lopcommerce import LopcommerceScraper
 from scrapers.achatpublic import AchatpublicScraper
 from scrapers.marches_publics import MarchesPublicsScraper
+from scrapers.place import PlaceScraper
+from scrapers.francemarches import FranceMarchesScraper
 
 # Liste de tous les scrapers actifs
 # run_scrapers.py itère sur cette liste pour tout lancer d'un coup
@@ -28,4 +30,6 @@ ALL_SCRAPERS = [
     LopcommerceScraper,
     AchatpublicScraper,
     MarchesPublicsScraper,
+    PlaceScraper,
+    FranceMarchesScraper,
 ]

@@ -146,10 +146,20 @@ class MarchesPublicsScraper(BaseScraper):
             description = _rx(r"Description\s+(.+?)(?:\n\n|\Z)", re.S)
 
         # ── Date limite ────────────────────────────
-        # Format original : "Remise des offres le 01/03/26 au 14h30"
-        date_limite = _rx(r"Remise des offres le\s+(\d{1,2}/\d{2}/\d{2,4}[^\n]{0,20})")
-        if not date_limite:
-            date_limite = _rx(r"Date limite[^:]*:\s*(\d{1,2}[/\.\-]\d{2}[/\.\-]\d{2,4}[^\n]{0,20})")
+        # get_text(" ", strip=True) remplace les \n par des espaces → [^\n] ne matche jamais.
+        # On extrait uniquement la date DD/MM/YY(YY) et on la normalise en DD/MM/YYYY
+        # pour être compatible avec parse_date() de db.py.
+        _dl_match = re.search(
+            r"(?:Remise des offres le|Date limite[^:]*:)\s*(\d{1,2})[/\.\-](\d{2})[/\.\-](\d{2,4})",
+            text,
+        )
+        if _dl_match:
+            j, mo, an = _dl_match.group(1), _dl_match.group(2), _dl_match.group(3)
+            if len(an) == 2:
+                an = "20" + an
+            date_limite = f"{j.zfill(2)}/{mo}/{an}"
+        else:
+            date_limite = None
 
         # ── Date de publication ─────────────────────
         date_pub = _rx(r"(?:Publi[ée]|Date de publication)[^\d]*(\d{1,2}/\d{2}/\d{2,4})")
@@ -162,24 +172,55 @@ class MarchesPublicsScraper(BaseScraper):
         # ── Lien DCE ───────────────────────────────
         dce_links = self._extract_dce_links(soup, url)
         liens = []
+        seen_urls: set[str] = set()
         for dce_url in dce_links[:3]:
             liens.append({
                 "titre"      : "Dossier de Consultation des Entreprises",
                 "type_taille": "DCE",
                 "url"        : dce_url,
             })
+            seen_urls.add(dce_url)
 
-        # Autres pièces jointes
+        # Pièces jointes — 3 critères sur href ou libellé :
+        #   1. Extension connue (.pdf .doc .docx .zip)
+        #   2. Chemin évocateur dans le href (mpiaws, telechar, download…)
+        #   3. Libellé du lien évocateur (règlement, CCAP, CCTP, BPU…)
+        HREF_KEYWORDS = ("telechar", "download", "fichier", "mpiaws", "document")
+        LABEL_KEYWORDS = (
+            "règlement", "reglement", "cahier", "ccap", "cctp", "bpu", "dpgf",
+            "acte d'engagement", "annexe", "pièce", "piece", "dce",
+            "avis", "notice", "programme", "bordereau", "rc ",
+        )
+
         for a in soup.find_all("a", href=True):
-            href = a["href"]
-            if any(ext in href.lower() for ext in [".pdf", ".doc", ".docx", ".zip"]):
-                full = urljoin(BASE_URL, href)
-                if full not in [l["url"] for l in liens]:
-                    liens.append({
-                        "titre"      : a.get_text(strip=True) or href.split("/")[-1],
-                        "type_taille": next((e.lstrip(".").upper() for e in [".pdf",".docx",".doc",".zip"] if e in href.lower()), ""),
-                        "url"        : full,
-                    })
+            href = a["href"].strip()
+            if not href or href.startswith("#") or href.startswith("javascript"):
+                continue
+            label = a.get_text(strip=True)
+            full  = urljoin(BASE_URL, href)
+            if full in seen_urls:
+                continue
+
+            href_l  = href.lower()
+            label_l = _norm(label)
+            has_ext  = any(ext in href_l for ext in (".pdf", ".doc", ".docx", ".zip"))
+            has_href = any(k in href_l for k in HREF_KEYWORDS)
+            has_lbl  = any(k in label_l for k in LABEL_KEYWORDS)
+
+            if not (has_ext or has_href or has_lbl):
+                continue
+
+            seen_urls.add(full)
+            ext = next(
+                (e.lstrip(".").upper() for e in (".pdf", ".docx", ".doc", ".zip")
+                 if e in href_l),
+                "",
+            )
+            liens.append({
+                "titre"      : label or href.split("/")[-1],
+                "type_taille": ext,
+                "url"        : full,
+            })
 
         desc_parts = [p for p in [acheteur, description[:300] if description else ""] if p]
 

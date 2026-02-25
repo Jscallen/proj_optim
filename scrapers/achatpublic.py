@@ -1,24 +1,3 @@
-"""
-scrapers/achatpublic.py — Scraper achatpublic.com
-==================================================
-Source : https://www.achatpublic.com/sdm/ent2/gen/rechercheCsl.action
-
-Formulaire POST HTML classique (pas d'AJAX).
-Paramètres observés dans le Payload :
-  - searchCslBean.intitule     → mot-clé
-  - search-location            → vide
-  - searchCslBean.departement  → vide
-  - searchCslBean.dlrpStart    → date début (format DD/MM/YYYY)
-  - searchCslBean.dlrpEnd      → date fin
-  - searchCslBean.procedure    → -1 (toutes procédures)
-  - searchCslBean.codeCPV      → vide
-  - codeCPV                    → vide
-
-Résultats : HTML avec cartes AO contenant titre, date limite,
-organisme, référence, nature, procédure, lieu.
-Lien fiche : /sdm/ent2/gen/ficheCsl.action?PCSLID=...
-"""
-
 import logging
 import re
 from datetime import datetime, timedelta
@@ -48,7 +27,7 @@ class AchatpublicScraper(BaseScraper):
     TABLE_NAME = "achatpublic"
     BASE_URL   = BASE_URL
 
-    def __init__(self, keywords: list[str] | None = None, jours_recents: int = 90, **kwargs):
+    def __init__(self, keywords: list[str] | None = None, jours_recents: int = 30, **kwargs):
         super().__init__(**kwargs)
         self.keywords     = keywords if keywords is not None else KEYWORDS
         self.jours_recents = jours_recents
@@ -221,36 +200,46 @@ class AchatpublicScraper(BaseScraper):
         #   <span class="sdmCardConsult__ddyyyy">Mars 2026</span>
         #   <span class="sdmCardConsult__preciseTime">12 : 00</span>
         date_limite = ""
+
+        # ── Tentative 1 : sélecteurs CSS (présents sur certaines pages) ──────
         day   = soup.select_one(".sdmCardConsult__numberTime")
-        mois  = soup.select_one(".sdmCardConsult__ddyyyy:not(:first-child)")  # 2e occurrence = mois/année
         heure = soup.select_one(".sdmCardConsult__preciseTime")
 
-        # Récupère tous les sdmCardConsult__ddyyyy — le 1er = "(heure de Paris)", le 2e = "Mars 2026"
+        # Récupère tous les .sdmCardConsult__ddyyyy — celui qui contient une année = mois+année
         ddyyyy_all = soup.select(".sdmCardConsult__ddyyyy")
         mois_val = ""
         for el in ddyyyy_all:
             t = el.get_text(strip=True).replace("\xa0", " ")
-            if re.search(r"\d{4}", t):  # contient une année → c'est le mois+année
+            if re.search(r"\d{4}", t):
                 mois_val = t
                 break
 
         if day and mois_val:
-            heure_val = heure.get_text(strip=True).replace(" ", "").replace("\xa0", "") if heure else ""
-            heure_val = re.sub(r"\s*:\s*", ":", heure_val)
+            heure_val = heure.get_text(strip=True).replace("\xa0", "") if heure else ""
+            heure_val = re.sub(r"\s*:\s*", ":", heure_val.replace(" ", ""))
             date_limite = f"{day.get_text(strip=True)} {mois_val} {heure_val}".strip()
-        else:
-            # Fallbacks texte brut
+
+        # ── Tentative 2 : regex sur le texte brut ────────────────────────────
+        if not date_limite:
             MOIS_ABBR = r"(?:Jan\.?|Fév\.?|Mars|Avr\.?|Mai|Juin|Juil\.?|Ao[uû]t|Sep\.?|Oct\.?|Nov\.?|D[ée]c\.?)"
             MOIS_LONG = r"(?:janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)"
             MOIS_ANY  = rf"(?:{MOIS_ABBR}|{MOIS_LONG})"
-            DATE_MOIS = rf"(\d{{1,2}}\s*{MOIS_ANY}\s*\d{{4}}(?:[\s\d:hàH]{{0,12}})?)"
+            # Heure optionnelle tolérante aux espaces : "12 : 00" ou "12:00" ou "12h00"
+            HEURE     = r"(?:\s*[\d\s:h]{4,9})?"
+            DATE_MOIS = rf"(\d{{1,2}}\s*{MOIS_ANY}\s*\d{{4}}{HEURE})"
+
             date_limite = (
+                # Cas avec deux-points explicite
                 _rx(rf"Date limite de remise des plis\s*:?\s*{DATE_MOIS}")
-                or _rx(rf"Date limite[^:]*:\s*{DATE_MOIS}")
+                or _rx(rf"Date limite[^:\n]*:\s*{DATE_MOIS}")
+                # ↓ Cas SANS deux-points : la date est sur la ligne suivante
+                #   ex. "Date limite (heure de Paris)\n05 Déc. 2025 12 : 00"
+                or _rx(rf"Date limite[^\n]*\n\s*{DATE_MOIS}", re.I)
                 or _rx(rf"fermeture de la salle\s*:\s*{DATE_MOIS}")
-                or _rx(r"Date limite[^:]*:\s*(\d{1,2}[/\.\-]\d{1,2}[/\.\-]\d{2,4}[^\n]{0,20})")
+                or _rx(r"Date limite[^:\n]*:\s*(\d{1,2}[/\.\-]\d{1,2}[/\.\-]\d{2,4}[^\n]{0,20})")
             )
             if date_limite:
+                # Normalise "12 : 00" → "12:00"
                 date_limite = re.sub(r"\s*:\s*", ":", date_limite)
                 date_limite = re.sub(r"\s+", " ", date_limite).strip()
 
@@ -353,9 +342,6 @@ class AchatpublicScraper(BaseScraper):
             "source"          : self.TABLE_NAME,
         }
 
-    # ──────────────────────────────────────────────
-    # Helper : total de résultats affiché
-    # ──────────────────────────────────────────────
 
     @staticmethod
     def _extract_total(soup: BeautifulSoup) -> int:
