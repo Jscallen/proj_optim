@@ -7,6 +7,9 @@ import pandas as pd
 import streamlit as st
 from bs4 import BeautifulSoup
 
+UPLOAD_DIR = Path(__file__).parent / "uploads"
+UPLOAD_DIR.mkdir(exist_ok=True)
+
 st.set_page_config(
     page_title="Veille Appels d'Offres",
     page_icon="",
@@ -418,17 +421,84 @@ def render_ao_card(row: pd.Series, idx: int) -> None:
                 pj_html += "</div></div>"
                 st.markdown(pj_html, unsafe_allow_html=True)
 
+def page_recuperation_docs():
+    st.markdown("##  Récupération des documents")
+    st.markdown(
+        "Dépose ici les documents (DCE, annexes, réponses, analyses, etc.). "
+        "Ils seront stockés localement."
+    )
+
+    st.markdown("###  Déposer des fichiers")
+
+    fichiers = st.file_uploader(
+        "Sélectionner des fichiers",
+        type=["pdf", "docx", "xlsx", "csv", "zip"],
+        accept_multiple_files=True
+    )
+
+    if fichiers:
+        saved = 0
+        for f in fichiers:
+            file_path = UPLOAD_DIR / f.name
+            with open(file_path, "wb") as buffer:
+                buffer.write(f.getbuffer())
+            saved += 1
+
+        st.success(f" {saved} fichier(s) enregistré(s)")
+
+    st.markdown("---")
+    st.markdown("###  Documents déposés")
+
+    docs = sorted(UPLOAD_DIR.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)
+
+    if not docs:
+        st.info("Aucun document déposé pour le moment.")
+        return
+
+    for doc in docs:
+        col1, col2, col3 = st.columns([6, 2, 1])
+
+        with col1:
+            st.markdown(f" **{doc.name}**")
+
+        with col2:
+            with open(doc, "rb") as f:
+                st.download_button(
+                    label="⬇ Télécharger",
+                    data=f,
+                    file_name=doc.name,
+                    mime="application/octet-stream",
+                    key=f"dl_{doc.name}"
+                )
+
+        with col3:
+            if st.button("🗑", key=f"del_{doc.name}"):
+                doc.unlink()
+                st.rerun()
+
 
 def main():
     df = load_data()
 
     with st.sidebar:
         st.markdown("##  Veille AOs")
-        st.markdown("")
 
-        if df.empty:
+        page = st.radio(
+            "Menu",
+            [" Appels d'offres", " Récupération des docs"],
+            label_visibility="collapsed"
+        )
+
+        st.markdown("---")
+
+
+    if page == " Récupération des docs":
+        page_recuperation_docs()
+        return
+
+    if df.empty:
             st.warning("Base vide. Lance les scrapers d'abord.")
-        else:
+    else:
             # Stats
             st.markdown(f"**{len(df)}** appels d'offres")
             st.markdown(f"**{df['source'].nunique()}** source(s)")
